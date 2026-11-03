@@ -6,6 +6,9 @@
 //
 // 重构说明：所有工具通过 registerTool() 注册到 tool-registry.js，
 // 支持在设置页按卡片勾选启用/禁用。
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { getConfig } from './config.js';
 import { normalizeMessageList, unquoteJsonString } from './util.js';
 import { formatStickerList } from './stickers.js';
@@ -73,14 +76,14 @@ function resolveLocalImageFile(url, file = '') {
   if (/^file:\/\//i.test(raw)) {
     const p = unescape(raw.replace(/^file:\/\/\/?/i, ''));
     candidates.push(p);
-    if (name) candidates.push(require('path').join(p, name.replace(/^.*[\\/]/, '')));
+    if (name) candidates.push(path.join(p, name.replace(/^.*[\\/]/, '')));
   } else if (/^[A-Za-z]:[\\/]/.test(raw)) {
     candidates.push(raw);
-    if (name) candidates.push(require('path').join(raw, name.replace(/^.*[\\/]/, '')));
+    if (name) candidates.push(path.join(raw, name.replace(/^.*[\\/]/, '')));
   }
   for (const c of candidates) {
     try {
-      if (c && require('fs').statSync(c).isFile()) return c;
+      if (c && fs.statSync(c).isFile()) return c;
     } catch { /* 下一个 */ }
   }
   return '';
@@ -88,7 +91,7 @@ function resolveLocalImageFile(url, file = '') {
 
 /** 本机图片文件 → dataURL（按文件头判断 mime，不信任扩展名）。 */
 function localImageToDataUrl(filePath) {
-  const buf = require('fs').readFileSync(filePath);
+  const buf = fs.readFileSync(filePath);
   if (!buf || !buf.length) throw new Error('本地图片为空');
   let mime = 'image/png';
   if (buf[0] === 0xff && buf[1] === 0xd8) mime = 'image/jpeg';
@@ -490,16 +493,6 @@ function registerAllTools() {
     },
     async execute(ctx, args) {
       try {
-        // 本地化优先：入库时存过的话直接读盘，不看 URL 时效、也不依赖 rkey
-        const cachedPath = findLocalByMid(args.messageId);
-        if (cachedPath) {
-          try {
-            return getImagePartsOrVideo(
-              `消息 ${args.messageId} 的图片（本地缓存）：`,
-              [localImageToDataUrl(cachedPath)]
-            );
-          } catch { /* 读盘失败就退回原流程 */ }
-        }
         const entry = ctx.store.findByMid(ctx.chatKey, args.messageId);
         if (!entry) return err(`在当前会话找不到消息 ${args.messageId}。${midHint(ctx)}`);
         const imageMedia = (entry.media || []).find((m) => m.kind === 'image' && (m.url || m.file));
@@ -721,6 +714,16 @@ function registerAllTools() {
     },
     async execute(ctx, args) {
       try {
+        // 本地化优先：入库时存过的话直接读盘，不看 URL 时效、也不依赖 rkey
+        const cachedPath = findLocalByMid(args.messageId);
+        if (cachedPath) {
+          try {
+            return getImagePartsOrVideo(
+              `消息 ${args.messageId} 的图片（本地缓存）：`,
+              [localImageToDataUrl(cachedPath)]
+            );
+          } catch { /* 读盘失败就退回原流程 */ }
+        }
         const entry = ctx.store.findByMid(ctx.chatKey, args.messageId);
         // 取媒体清单：优先本会话存档，存档里没有（自己发的/太老/来自引用）就用协议端取原始段落
         let mediaList = entry

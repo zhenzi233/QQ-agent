@@ -230,6 +230,25 @@ data/images/index.json        # mid → { sha1, file, bytes, at, chatKey }
 实测：一张原本 400 的 `multimedia` 图，本地化后落盘 631045 字节（`ffd8ffe0` = JPEG），
 按 mid 可反查到 `data/images/d674cd6e….jpg`。
 
+### 16. 看图优先读本地（补第 15 条的漏）
+
+第 15 条把图片落盘了，但 `get_message_images` 里那段「优先读本地」的代码**插错了位置**，
+而且用的 `require('fs')` 在 ESM 里根本不存在（`require is not defined`）——
+异常被 `catch {}` 吞掉后静默回落到网络路径，于是「图明明存下来了却还说打不开」。
+
+两处修正：
+
+1. 本地优先块放回 `get_message_images` 的 `execute` 开头（之前误插进了 `collect_sticker`）；
+2. `resolveLocalImageFile` / `localImageToDataUrl` 改用顶部导入的 `node:fs` / `node:path`，
+   不再用 `require()`。
+
+验证方式（不经过 QQ 也能测）：
+
+```bash
+node tools/local-scripts/test_image_cache.mjs   # 落盘与索引
+# 再直接用 executeTool 调 get_message_images，返回值里应出现「本地缓存」+ image_url
+```
+
 ## 脚本
 
 `tools/local-scripts/` 下是本机维护脚本（转发展开修复、看图分页、表情指纹、表情库迁移、
