@@ -875,8 +875,11 @@ export function createApp({ log = console.log } = {}) {
           case 'text': return String(d.text ?? '');
           case 'image':
           case 'mface': {
+            // summary 本身就是 "[图片]"/"[动画表情]" 这类占位符时不要再套一层，
+            // 否则会渲染成 `[图片：[图片]]`（实测踩过）。
             const sum = String(d.summary ?? '').trim();
-            return sum ? `[图片：${sum}]` : '[图片]';
+            const plain = /^\[[^\]]*\]$/.test(sum);
+            return sum && !plain ? `[图片：${sum}]` : '[图片]';
           }
           case 'face': return '[QQ表情]';
           case 'record': return '[语音]';

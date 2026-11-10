@@ -771,6 +771,8 @@ export class Orchestrator {
     const toolsCfg = cfg.tools || {};
     const skillContext = {
       chatKey, kind, chatId, chatName,
+      // 群名片：提示词里要告诉模型「@群名片 = 叫我」，否则它会把 @ 自己当成 @ 别人
+      selfNickname: this.onebot.selfNickname || '',
       model: cfg.api.model,
       provider: cfg.api.provider,
       visionEnabled,
@@ -1275,8 +1277,11 @@ export class Orchestrator {
       // 给 UI 的简化消息流（跳过纯 tool 结果的重复展示）
     }
 
-    // 收尾：应回而未回时先尝试补发（见 #fallbackSendDraft）
+    // 收尾顺序：
+    //   ① 补发「写了话但没发出去」的草稿（#fallbackSendDraft）
+    //   ② 补发「被 @ 却一个字都没写」的情况（#fallbackMentionReply）
     await this.#fallbackSendDraft(session, chatKey);
+    await this.#fallbackMentionReply(session, chatKey, triggerEntries);
     // 发过话 = done；没发 = noreply（这是正常选项）
     const status = session.error ? 'error' : (session.sent.length > 0 ? 'done' : 'noreply');
     this.sessionAbortControllers.delete(session.id);
@@ -1711,6 +1716,55 @@ export class Orchestrator {
   }
 
   /** 生成人话总结：区分"整理过但没变化"与"真的失败了"。 */
+  /**
+   * 被 @ 却一声不吭时的硬兜底（2026-10-30）。
+   *
+   * 实测：`atMe=true`、`tier=1`、模型仍可能连调两次 finish 就结束（它自己想"跟我无关，不插话"）。
+   * #9 的补发只能救"写了话没发出去"，救了不"一个字都没写"。
+   * 这一层不看模型意愿：被点名了就必须出声。
+   *
+   * 用固定短句而不是再跑一轮模型 —— 兜底逻辑要可预测、零 token、绝不失败。
+   */
+  async #fallbackMentionReply(session, chatKey, triggerEntries = []) {
+    try {
+      if (!session || session.error) return false;
+      if ((session.sent || []).length > 0) return false;
+      const mentions = (triggerEntries || []).filter((t) => t && t.atMe === true);
+      if (!mentions.length) return false;
+
+      // ⚠️ 不能见 @ 就播报。实测「@baka 对的」这种附和也被兜底成「在呢，什么事」——
+      // 群里看着像刚睡醒的客服。只在对方法定要个回应时才兜：
+      //   · 有问句（问号 / 疑问词）→ 兜
+      //   · 纯附和、纯称呼、纯表情回声（≤6 字且不含疑问）→ 不兜，让它安静
+      const rawText = String(mentions.map((t) => t?.text || '').join(' '));
+      const body = rawText
+        .replace(/\[引用[^\]]*\]/g, ' ')      // 去掉引用块
+        .replace(/@\S+/g, ' ')                  // 去掉 @ 名字
+        .replace(/\s+/g, '')
+        .trim();
+      const asks = /[?？]|吗|呢|什么|怎么|为啥|为什么|在哪|多少|哪家|哪个|能不能|可不可以|可不可以|在吗|在不在|帮|问一下|问问|查|推荐|教我|看看/.test(body);
+      const bare = body.length <= 6 && /^(对|对的|对的呢|嗯|嗯嗯|好|好的|行|可以|是|是的|确实|收到|ok|okay|哈哈|笑死|草)$/i.test(body);
+      if (!asks || bare) return false;
+
+      const LINES = ['在的，说', '嗯？咋了', '在呢，什么事'];
+      const seed = String(mentions[0]?.mid ?? '');
+      let h = 0;
+      for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) % 9973;
+      const text = LINES[h % LINES.length];
+      const res = await this.sender.sendTextBatch(chatKey, [text], {});
+      const sent = res?.sent || [];
+      if (!sent.length) return false;
+      session.sent.push(...sent.map((x) => ({ type: 'text', text: x.text, at: x.at, fallbackMention: true })));
+      this.sessions.update(session.id);
+      this.emit('session-update', session.id);
+      console.log(`[orchestrator] ${chatKey} 被 @ 但没回，已补一句「${text}」`);
+      return true;
+    } catch (error) {
+      console.warn(`[orchestrator] 被@兜底失败: ${error?.message ?? error}`);
+      return false;
+    }
+  }
+
   /**
    * 应回而未回时的保守补发（fallback-send-draft，2026-10-23）。
    *

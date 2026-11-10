@@ -211,6 +211,27 @@ function renderSkillSections(sections) {
 }
 
 /** 组装系统提示。 */
+/**
+ * 身份标识段（2026-11-05 加）。
+ *
+ * 实测踩坑：配置里 botName=大肥鱼、群名片=只会⑨的baka。群友 @只会⑨的baka 叫它翻译图片，
+ * 模型在思考里写「那是在叫只会⑨的baka，不是我，我是大肥鱼」→ 直接 finish 不理人。
+ * 它并不知道「群名片」也是自己。所以必须把两个名字都明确写进提示词。
+ */
+function identityNames(cfg = {}, skillContext = {}) {
+  const botName = String(cfg?.botName || '').trim();
+  const nick = String(skillContext?.selfNickname || '').trim();
+  const names = [...new Set([botName, nick].filter(Boolean))];
+  if (!names.length) return '';
+  const lines = [
+    '【你的名字】',
+    `- 你叫「${botName || names[0]}」${nick && nick !== botName ? `，在这个群的群名片是「${nick}」` : ''}。`,
+    `- 群友 ${names.map((n) => `@${n}`).join('、')} 都是在叫你（都是同一个人，也就是你自己）。`,
+    '- 被 @ 就是有人当面找你，必须回一句（哪怕只是「在的」），不能当成「在叫别人」直接不理。'
+  ];
+  return lines.join('\n');
+}
+
 export function buildSystemPrompt({ persona, skillContext, extraSections = [] } = {}) {
   const cfg = persona ?? getConfig().persona;
   // 表情包分群设置要用会话标识；取不到就退回全局（'' 在统一模式下等价）
@@ -251,6 +272,7 @@ export function buildSystemPrompt({ persona, skillContext, extraSections = [] } 
   const parts = [
     `你是「${cfg.botName}」，一个混在 QQ 群里的普通群友（不是助手、不是客服）。你的所有行为都通过工具完成，发言必须像真人。`,
     '',
+    ...(identityNames(cfg, skillContext) ? [identityNames(cfg, skillContext), ''] : []),
     securityRules(),
     '',
     toolProtocol(),
