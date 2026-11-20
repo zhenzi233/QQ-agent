@@ -437,7 +437,11 @@ export async function segmentsToText(segments, { resolveReply = null, resolveAtN
           // 正文 @ 规范化走 `message.inline-at-normalize` 能力（speaker-identity Skill 提供）：
           // 把 @昵称 补成 @昵称(QQ:xxx)，让模型能区分"同名不同人"。
           // 这里天然同时握有 QQ 号与解析出的名字，是最合适的接入点。
-          const rendered = normalizeInlineAt(base, String(d.qq), name) ?? base;
+          //
+          // 2026-11-20：没装那个 Skill 时 `normalizeInlineAt` 返回 null，原来退回纯 `@昵称`——
+          // 模型只知道对方叫「幽幽子」，**拿不到 QQ 号就 @ 不回去**（实测它甚至会说
+          // "那个人不在成员列表里"）。这里兜底自己补 (QQ:xxx)，与装了 Skill 的效果一致。
+          const rendered = normalizeInlineAt(base, String(d.qq), name) ?? `${base}(QQ:${d.qq})`;
           out.push(rendered);
           try { onAt?.({ qq: String(d.qq), text: rendered }); } catch { /* 收集器不阻断渲染 */ }
         }

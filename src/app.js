@@ -897,7 +897,8 @@ export function createApp({ log = console.log } = {}) {
             if (!qq) return '@某人';
             if (qq === 'all') return '@全体成员';
             const name = atNameMap[qq] || String(d.name ?? d.nickname ?? d.card ?? '').trim();
-            return name ? `@${name}` : `@${qq}`;
+            // 带 QQ 号：模型要 @ 回去时必须知道号（只给昵称它就只能猜）
+            return name ? `@${name}(QQ:${qq})` : `@${qq}`;
           }
           case 'image':
           case 'mface': {
