@@ -863,16 +863,42 @@ export function createApp({ log = console.log } = {}) {
     return null;
   }
 
-  async function resolveReply(messageId) {
+  async function resolveReply(messageId, { kind = '', id = '' } = {}) {
     try {
       const msg = await onebot.getMsg(messageId);
       const senderName = msg?.sender?.card || msg?.sender?.nickname || '';
       // 段落 → 人类可读占位符。原来直接 `[${s.type}]`，会把图片写成 `[image]`，
       // 模型既认不出那是图、也没有可用的 id 去调 get_message_images。
+      //
+      // @ 段（2026-11-20 补）：原来没有 case 'at'，会落到 default 渲染成 `[at]`。
+      // 实测后果：群友引用一条「@幽幽子 /今日猪猪」让机器人"做个"，机器人看到
+      // `[引用 榛子：[at] /今日猪猪]` —— 完全不知道 @ 的是谁，于是 @ 了发消息的人。
+      // 现在先把 at 里的 QQ 号批量解析成群名片，再渲染成 `@幽幽子`。
+      const atQqs = [];
+      if (Array.isArray(msg?.message)) {
+        for (const seg of msg.message) {
+          const qq = String(seg?.data?.qq ?? '').trim();
+          if (seg?.type === 'at' && qq && qq !== 'all') atQqs.push(qq);
+        }
+      }
+      const atNameMap = {};
+      if (kind === 'group' && id && atQqs.length) {
+        for (const qq of [...new Set(atQqs)].slice(0, 10)) {
+          const name = await resolveAtName(id, qq).catch(() => null);
+          if (name) atNameMap[qq] = name;
+        }
+      }
       const segLabel = (s) => {
         const d = s?.data ?? {};
         switch (s?.type) {
           case 'text': return String(d.text ?? '');
+          case 'at': {
+            const qq = String(d.qq ?? '').trim();
+            if (!qq) return '@某人';
+            if (qq === 'all') return '@全体成员';
+            const name = atNameMap[qq] || String(d.name ?? d.nickname ?? d.card ?? '').trim();
+            return name ? `@${name}` : `@${qq}`;
+          }
           case 'image':
           case 'mface': {
             // summary 本身就是 "[图片]"/"[动画表情]" 这类占位符时不要再套一层，
@@ -935,7 +961,7 @@ export function createApp({ log = console.log } = {}) {
     const atMarks = [];   // @ 段收集（qq + 渲染原文）：档位判定的权威依据（2026-09-26）
     if (segments) {
       text = await segmentsToText(segments, {
-        resolveReply: (mid) => resolveReply(mid),
+        resolveReply: (mid) => resolveReply(mid, { kind, id }),
         resolveAtName: (qq) => kind === 'group' ? resolveAtName(id, qq) : null,
         onAt: (m) => atMarks.push(m),
         // 语音转写（`media.transcribe`）要用它去 get_record 取音频
