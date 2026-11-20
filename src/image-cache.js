@@ -193,42 +193,74 @@ export function findLocalByFile(fileOrSha) {
   return '';
 }
 
-/** 清理：按保留天数与总容量上限，从最老的开始删。返回删除数量。 */
+/**
+ * 清理：按保留天数与总容量上限，从最老的开始删。返回删除数量。
+ *
+ * ⚠️ 2026-11-20 修一个真实事故：文件是按内容 sha1 命名的，**同一张图被多条消息引用
+ * 时共用同一个文件**。旧实现按"条目"删：删掉 A 条目时 unlink 了文件，B 条目还指向它
+ * → 索引里堆出一堆"文件已不存在"的死条目（实测 1996 条里 377 条是死的）。
+ * 现在按"文件"删：只有当**没有任何未过期条目**引用这个文件时才 unlink。
+ */
 export function pruneImages() {
   const c = conf();
   const idx = loadIndex();
   let removed = 0;
   const cutoff = Date.now() - c.keepDays * 24 * 3600 * 1000;
-  const entries = Object.entries(idx);
-  // 1) 过期
-  for (const [k, v] of entries) {
-    if (!v || (v.at || 0) >= cutoff) continue;
-    if (v.file) { try { fs.unlinkSync(path.join(DIR, v.file)); } catch {} }
-    delete idx[k];
-    removed += 1;
-  }
-  // 2) 超容量（按 at 从旧到新删）
-  let total = 0;
-  const stat = [];
+
+  // 文件 → 引用它的所有条目 key
+  const refs = new Map();
   for (const [k, v] of Object.entries(idx)) {
     if (!v?.file) continue;
-    const p = path.join(DIR, v.file);
+    if (!refs.has(v.file)) refs.set(v.file, []);
+    refs.get(v.file).push(k);
+  }
+
+  // 1) 过期条目
+  for (const [k, v] of Object.entries(idx)) {
+    if (!v || (v.at || 0) >= cutoff) continue;
+    delete idx[k];
+    removed += 1;
+    const list = refs.get(v.file);
+    if (list) {
+      const i = list.indexOf(k);
+      if (i >= 0) list.splice(i, 1);
+    }
+  }
+
+  // 2) 死条目：索引里指向的文件已经不存在（历史误删 / 手工清理 / 磁盘问题）
+  for (const [file, keys] of [...refs.entries()]) {
+    const abs = path.join(DIR, file);
+    let exists = true;
+    try { exists = fs.existsSync(abs); } catch { exists = false; }
+    if (exists) continue;
+    for (const k of keys) { delete idx[k]; removed += 1; }
+    refs.delete(file);
+  }
+
+  // 3) 容量超限：按「文件的最早引用时间」从旧到新删；仍被未过期条目引用则整族一起删
+  const fileStat = [];
+  let total = 0;
+  for (const [file, keys] of refs.entries()) {
+    if (!keys.length) continue;
+    const abs = path.join(DIR, file);
     let size = 0;
-    try { size = fs.statSync(p).size; } catch { size = 0; }
+    try { size = fs.statSync(abs).size; } catch { size = 0; }
+    const at = Math.min(...keys.map((k) => Number(idx[k]?.at) || 0));
     total += size;
-    stat.push({ k, v, size, at: v.at || 0 });
+    fileStat.push({ file, keys, size, at });
   }
   const budget = c.maxTotalMb * 1024 * 1024;
   if (total > budget) {
-    stat.sort((a, b) => a.at - b.at);
-    for (const item of stat) {
+    fileStat.sort((a, b) => a.at - b.at);
+    for (const item of fileStat) {
       if (total <= budget) break;
-      try { fs.unlinkSync(path.join(DIR, item.v.file)); } catch {}
-      delete idx[item.k];
+      try { fs.unlinkSync(path.join(DIR, item.file)); } catch { /* 已被删 */ }
+      for (const k of item.keys) { delete idx[k]; }
       total -= item.size;
-      removed += 1;
+      removed += item.keys.length;
     }
   }
+
   if (removed) { indexDirty = true; flush(); }
   return removed;
 }

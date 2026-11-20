@@ -101,21 +101,7 @@ function resolveLocalImageFile(url, file = '') {
   return '';
 }
 
-/** 本机图片文件 → dataURL（按文件头判断 mime，不信任扩展名）。 */
-function localImageToDataUrl(filePath) {
-  const buf = fs.readFileSync(filePath);
-  if (!buf || !buf.length) throw new Error('本地图片为空');
-  let mime = 'image/png';
-  if (buf[0] === 0xff && buf[1] === 0xd8) mime = 'image/jpeg';
-  else if (buf.slice(0, 3).toString('latin1') === 'GIF') mime = 'image/gif';
-  else if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') mime = 'image/webp';
-  else if (buf[0] === 0x42 && buf[1] === 0x4d) mime = 'image/bmp';
-  return { dataUrl: `data:${mime};base64,${buf.toString('base64')}`, gifBuffer: mime === 'image/gif' ? buf : null };
-}
-
-async function downloadImageAsDataUrl(url, timeoutMs = 30000) {
-  const safeUrl = await validateImageUrl(url);
-  const { buffer, contentType } = await safeFetchBinary(safeUrl);
+async function bufferToImageResult(buffer, contentType = '') {
   if (!buffer || !buffer.length) throw new Error('图片内容为空');
   // GIF 在这里分岔（规则矩阵见 resolveGifRoute）：
   //   vision+video 都开 → 转 mp4 按 video 部件发（llm.js 自动切视频专用模型）；
@@ -159,6 +145,12 @@ async function downloadImageAsDataUrl(url, timeoutMs = 30000) {
     // 非 GIF 返回 null，不占内存。
     gifBuffer: isGifBuffer(buffer) ? buffer : null
   };
+}
+
+async function downloadImageAsDataUrl(url, timeoutMs = 30000) {
+  const safeUrl = await validateImageUrl(url);
+  const { buffer, contentType } = await safeFetchBinary(safeUrl);
+  return bufferToImageResult(buffer, contentType);
 }
 
 /**
@@ -785,9 +777,12 @@ function registerAllTools() {
         const cachedPath = findLocalByMid(args.messageId);
         if (cachedPath) {
           try {
+            // 走和网络路径同一套处理：GIF 拼帧、大图压缩 —— 否则本地命中的 GIF
+            // 会原样塞给模型，deepseek 直接 400 "unsupported image"（实测踩过）。
+            const buf = fs.readFileSync(cachedPath);
             return getImagePartsOrVideo(
               `消息 ${args.messageId} 的图片（本地缓存）：`,
-              [localImageToDataUrl(cachedPath)]
+              [await bufferToImageResult(buf)]
             );
           } catch { /* 读盘失败就退回原流程 */ }
         }
@@ -827,7 +822,8 @@ function registerAllTools() {
           if (!local && looksLocal) unresolvedLocal += 1;
           if (local) {
             // 本地表情库/本机图片：不下载，直接读盘（走网络必然失败）
-            try { results.push(localImageToDataUrl(local)); } catch (e) { failed.push(String(e?.message ?? e)); }
+            // 同样要过 bufferToImageResult：GIF 拼帧 + 大图压缩
+            try { results.push(await bufferToImageResult(fs.readFileSync(local))); } catch (e) { failed.push(String(e?.message ?? e)); }
             continue;
           }
           try {
