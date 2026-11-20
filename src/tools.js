@@ -45,6 +45,18 @@ function currentGifRoute() {
  */
 const RKEY_CACHE = { at: 0, primary: null, alternate: null };
 
+/**
+ * 群成员列表缓存（2026-11-20）：`search_group_member` 用。
+ *
+ * 背景：`get_active_members` 只返回「最近发过言的几个人」（上限 20），
+ * 所以模型找一个没在说话的人（官方机器人、潜水群友）时翻不到，就会说
+ * 「这号人不在成员列表里」——其实是它根本没有全量成员的工具。
+ * 新工具会拉一次 `get_group_member_list`（本群 107 人），这里缓存 30 秒，
+ * 免得模型连着问好几次把协议端打满。
+ */
+const MEMBER_LIST_CACHE = new Map();   // groupId -> { at, list }
+
+
 async function withSignedImageUrl(ctx, rawUrl) {
   if (!needsRKey(rawUrl)) return { url: rawUrl, alternate: null };
   const isGroup = String(ctx?.chatKey || '').startsWith('group:');
@@ -624,7 +636,7 @@ function registerAllTools() {
   registerTool({
     id: 'get_active_members',
     name: '查看活跃成员',
-    description: '查看当前会话最近活跃的成员（QQ 号、名字、最近发言时间、发言数），用于 @ 或拍一拍时找人。',
+    description: '查看当前会话**最近活跃**的成员（QQ 号、名字、最近发言时间、发言数），用于 @ 或拍一拍时找人。⚠️ 只有最近发过言的几个人（最多 20），不是全量成员表；要找一个没在说话的人（比如官方机器人、潜水的群友），用 search_group_member。',
     category: 'query',
     icon: '👥',
     parameters: {
@@ -641,6 +653,61 @@ function registerAllTools() {
           recentCount: m.count
         }))
       });
+    }
+  });
+
+  registerTool({
+    id: 'search_group_member',
+    name: '查群成员',
+    description: '在群里按名字或 QQ 号查真正的成员表（**全量**，包括官方机器人和没发过言的潜水群友）。要 @ 某人但手上没有对方的 QQ 号时用它；get_active_members 只看最近活跃的几个人，查不到不代表这人不在群里。',
+    category: 'query',
+    icon: '🔎',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '昵称 / 群名片 / QQ 号的一部分（不区分大小写）；留空 = 列出前若干人' },
+        limit: { type: 'integer', description: '最多返回几人，默认 20，最大 50' }
+      }
+    },
+    async execute(ctx, args) {
+      try {
+        const chatKey = String(ctx.chatKey || '');
+        if (!chatKey.startsWith('group:')) return err('只有群聊才有成员列表');
+        const gid = chatKey.split(':')[1];
+        const q = String(args.query ?? '').trim().toLowerCase();
+        const limit = Math.min(50, Math.max(1, Number(args.limit) || 20));
+
+        // 成员表可能上百人，30 秒内复用一次，避免模型连问好几次把协议端打满
+        const cached = MEMBER_LIST_CACHE.get(gid);
+        let list;
+        if (cached && Date.now() - cached.at < 30_000) {
+          list = cached.list;
+        } else {
+          list = await ctx.onebot.call('get_group_member_list', { group_id: Number(gid) });
+          if (Array.isArray(list)) MEMBER_LIST_CACHE.set(gid, { at: Date.now(), list });
+        }
+        if (!Array.isArray(list)) return err('拿不到成员列表（协议端没返回数组）');
+
+        const slim = list
+          .map((m) => ({
+            userId: String(m?.user_id ?? ''),
+            name: String(m?.card || m?.nickname || ''),
+            isRobot: m?.is_robot === true
+          }))
+          .filter((m) => m.userId);
+        const hit = q
+          ? slim.filter((m) => m.name.toLowerCase().includes(q) || m.userId.includes(q))
+          : slim;
+
+        return ok({
+          total: slim.length,
+          matched: hit.length,
+          members: hit.slice(0, limit),
+          note: hit.length > limit ? `只列了前 ${limit} 个，可以用更精确的 query 缩小范围` : ''
+        });
+      } catch (error) {
+        return err(error?.message ?? error);
+      }
     }
   });
 
@@ -903,7 +970,7 @@ function registerAllTools() {
   registerTool({
     id: 'web_search',
     name: '联网搜索',
-    description: '联网搜索（Bing），返回标题/URL/摘要列表。适用：实时信息、新闻热点、网络用语/梗的含义、自己不确定的事实。可以换关键词连续搜 2~3 次；对最相关的 1~2 个结果用 web_fetch 读正文，不要只看摘要。',
+    description: '联网搜索，返回标题/URL/摘要列表（可带发布日期）。适用：实时信息、新闻热点、网络用语/梗的含义、自己不确定的事实。可以换关键词连续搜 2~3 次；对最相关的 1~2 个结果用 web_fetch 读正文，不要只看摘要。',
     category: 'web',
     icon: '🔍',
     requiresSearch: true,
@@ -947,6 +1014,8 @@ function registerAllTools() {
           url: result.url,
           statusCode: result.statusCode,
           truncated: result.truncated || body.length > 20000,
+          // 标题对"这页到底是不是我要的"很有用，有就给
+          ...(result.title ? { title: result.title } : {}),
           content: body.slice(0, 20000)
         });
       } catch (error) {
