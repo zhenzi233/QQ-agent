@@ -470,7 +470,7 @@ export async function segmentsToText(segments, { resolveReply = null, resolveAtN
         break;
       }
       case 'video': out.push('[视频]'); break;
-      case 'file': out.push(`[文件${d.name ?? ''}]`); break;
+      case 'file': out.push(`[文件：${d.name ?? ''}]`); break;
       case 'reply': {
         if (!includeReply) break;
         let replyText = '';
@@ -520,6 +520,16 @@ export function extractMediaFromSegments(segments) {
     } else if (seg.type === 'video') {
       // 视频段：提取文件定位信息（供 read_video 工具读取）
       media.push({ kind: 'video', file: String(d.file ?? ''), url: String(d.url ?? ''), path: String(d.path ?? '') });
+    } else if (seg.type === 'file') {
+      // 群文件（2026-12-05）：QQ 在文件段里直接给了可下载的 url + 大小，
+      // 以前这里不收集，导致模型只看到「[文件xxx.md]」却永远读不到正文。
+      media.push({
+        kind: 'file',
+        name: String(d.name ?? d.file ?? ''),
+        size: Number(d.size ?? d.file_size ?? 0) || 0,
+        url: String(d.url ?? ''),
+        fileId: String(d.file_id ?? d.id ?? '')
+      });
     } else if (seg.type === 'face') {
       media.push({ kind: 'face', faceId: String(d.id ?? '') });
     }

@@ -865,6 +865,100 @@ function registerAllTools() {
   });
 
   registerTool({
+    id: 'read_attachment',
+    name: '读附件',
+    description: '读取群里发来的**文件正文**（.md/.txt/.json/.log/.csv/.py/.js/.java/.yml 等文本文件）。消息里出现「[文件xxx]」时用它——只看到文件名不等于读不到内容。视频/压缩包/图片等二进制文件只返回文件信息，别假装读过。',
+    category: 'query',
+    icon: '📄',
+    parameters: {
+      type: 'object',
+      properties: {
+        messageId: { type: ['integer', 'string'], description: '带文件那条消息的 id（聊天记录里的 #数字）' }
+      },
+      required: ['messageId']
+    },
+    async execute(ctx, args) {
+      try {
+        const mid = String(args.messageId ?? '').trim();
+        if (!mid) return err('messageId 不能为空');
+
+        // 1) 找这条消息里的 file 段：先查存档，查不到就问协议端（自己发的/太老的消息）
+        let fileMedia = null;
+        const entry = ctx.store.findByMid(ctx.chatKey, args.messageId);
+        fileMedia = (entry?.media || []).find((m) => m?.kind === 'file' && (m.url || m.fileId));
+        if (!fileMedia && ctx.onebot?.getMsg) {
+          try {
+            const raw = await ctx.onebot.getMsg(mid);
+            const segs = Array.isArray(raw?.message) ? raw.message : [];
+            const seg = segs.find((s) => s?.type === 'file');
+            if (seg) {
+              const d = seg.data ?? {};
+              fileMedia = {
+                kind: 'file',
+                name: String(d.name ?? d.file ?? ''),
+                size: Number(d.size ?? d.file_size ?? 0) || 0,
+                url: String(d.url ?? ''),
+                fileId: String(d.file_id ?? d.id ?? '')
+              };
+            }
+          } catch { /* 协议端也取不到就走下面的提示 */ }
+        }
+        if (!fileMedia) {
+          return err(`消息 ${args.messageId} 里没有文件。只有 [文件xxx] 这种消息才有附件；图片用 get_message_images。`);
+        }
+
+        const name = String(fileMedia.name || '').trim() || '（未命名文件）';
+        const declaredSize = Number(fileMedia.size) || 0;
+        if (!fileMedia.url) {
+          return err(`文件「${name}」没有可下载地址（链接可能已过期，或协议端没给 url）。可以让对方重发一次。`);
+        }
+
+        const MAX_BYTES = 3 * 1024 * 1024;
+        if (declaredSize > MAX_BYTES) {
+          return ok({
+            name,
+            size: declaredSize,
+            note: `文件 ${(declaredSize / 1048576).toFixed(1)} MB，超过 3 MB 上限，没有下载`
+          });
+        }
+
+        const { buffer } = await safeFetchBinary(fileMedia.url, MAX_BYTES);
+        if (!buffer || !buffer.length) return err('文件下载下来是空的');
+
+        // 2) 判断是不是文本：先看扩展名，再看有没有 NUL 字节
+        const ext = String((name.match(/\.([a-z0-9]+)$/i) || [])[1] || '').toLowerCase();
+        const TEXT_EXT = new Set([
+          'md', 'markdown', 'txt', 'text', 'json', 'log', 'csv', 'tsv', 'yml', 'yaml',
+          'xml', 'html', 'htm', 'css', 'js', 'mjs', 'cjs', 'ts', 'java', 'py', 'sh',
+          'bat', 'ps1', 'ini', 'toml', 'cfg', 'conf', 'sql', 'kt', 'c', 'h', 'cpp',
+          'hpp', 'rs', 'go', 'php', 'rb', 'swift', 'properties'
+        ]);
+        const hasNul = buffer.slice(0, 8192).includes(0);
+        const looksText = TEXT_EXT.has(ext) || !hasNul;
+        if (!looksText) {
+          return ok({ name, size: buffer.length, note: '这是二进制文件，读不出文本内容' });
+        }
+
+        // 3) 解码：优先 UTF-8，替换字符太多就试 GBK
+        let text = buffer.toString('utf8');
+        const bad = (text.match(/\uFFFD/g) || []).length;
+        if (text.length > 0 && bad > text.length * 0.01) {
+          try { text = new TextDecoder('gbk').decode(buffer); } catch { /* 保持 utf8 结果 */ }
+        }
+
+        const LIMIT = 8000;
+        const clipped = text.length > LIMIT
+          ? `${text.slice(0, LIMIT)}\n\n…（全文 ${text.length} 字，这里只显示前 ${LIMIT} 字）`
+          : text;
+
+        return ok({ name, size: buffer.length, text: clipped });
+      } catch (error) {
+        return err(error?.message ?? error);
+      }
+    }
+  });
+
+  registerTool({
     id: 'memory_append',
     name: '记录印象',
     description: '记一条对群友的长期印象（下次运行会自动看到）。只记"以后和这个人打交道时用得上"的稳定印象：他的身份/关系、说话风格、爱玩的梗、雷点、常聊话题、别踩的坑。太临时的事情不要记。userId 必须填对方的 QQ 号（不知道就先调 get_active_members / get_recent_messages 查）；target 填备注名/群名片/昵称，用于展示。',
