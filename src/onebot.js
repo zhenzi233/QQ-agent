@@ -489,6 +489,10 @@ export async function segmentsToText(segments, { resolveReply = null, resolveAtN
               if (info.hasMedia && info.id) {
                 parts.push(`图片 #${info.id}（可用 get_message_images 查看）`);
               }
+              // 引用的是文件时同理：不给 id，模型只会回「附件只给个文件名」
+              if (info.hasFile && info.id) {
+                parts.push(`文件 #${info.id}（可用 read_attachment 读正文）`);
+              }
               replyText = `[引用 ${parts.join('：')}]`;
             }
           } catch { /* 解析失败降级 */ }

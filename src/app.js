@@ -911,7 +911,10 @@ export function createApp({ log = console.log } = {}) {
           case 'face': return '[QQ表情]';
           case 'record': return '[语音]';
           case 'video': return '[视频]';
-          case 'file': return '[文件]';
+          case 'file': {
+            const fn = String(d.name ?? d.file ?? '').trim();
+            return fn ? `[文件：${fn}]` : '[文件]';
+          }
           case 'forward': return '[合并转发]';
           case 'reply': return '';          // 引用套引用：只取最外层
           case 'json': return '[卡片]';
@@ -926,13 +929,16 @@ export function createApp({ log = console.log } = {}) {
       }
       // senderId 一并带回：引用块显示为 名字(QQ:xxx)，与发言人标签同口径 ——
       // 没有它，模型分不清引用的是"哪个张三"
-      // id 一并带回：引用里可能是图片，模型需要它去调 get_message_images
+      // id 一并带回：引用里可能是图片/文件，模型需要它去调 get_message_images / read_attachment
       return {
         sender: String(senderName),
         senderId: String(msg?.sender?.user_id ?? ''),
         text: String(text).slice(0, 120),
         hasMedia: Array.isArray(msg?.message)
           && msg.message.some((x) => ['image', 'mface', 'video', 'record'].includes(x?.type)),
+        // 引用的是文件时单独标出来：模型只看到「[文件：x.md]」不知道去读，
+        // 于是回「附件只给个文件名」——必须把 id 摆到它面前（2026-12-05）
+        hasFile: Array.isArray(msg?.message) && msg.message.some((x) => x?.type === 'file'),
         id: String(messageId)
       };
     } catch {
